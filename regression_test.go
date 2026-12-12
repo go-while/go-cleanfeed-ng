@@ -140,7 +140,7 @@ func TestCleanfeed2026126Behaviour(t *testing.T) {
 			Body: signed}, BinaryMIME},
 		{"signed with boundary after comment", Article{ContentType: `multipart/signed; protocol="application/pgp-signature"; (c)boundary=part`,
 			Body: signed}, BinaryMIME},
-		{"signed with RFC 2231 protocol", Article{ContentType: `multipart/signed; protocol*=''application%2Fpgp-signature; boundary=part`,
+		{"signed with RFC 2231 protocol", Article{ContentType: `multipart/signed; protocol*=us-ascii''application%2Fpgp-signature; boundary=part`,
 			Body: signed}, BinaryMIME},
 		{"HTML behind RFC 2231 boundary", Article{ContentType: `multipart/alternative; boundary*=''part`,
 			Body: "--part\nContent-Type: text/html\n\n<p>text</p>\n--part--\n"}, HTMLPart},
