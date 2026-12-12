@@ -155,24 +155,20 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, raw io
 	switch {
 	case rejectHTML && mediaType == "text/html":
 		return HTML
-	case rejectBinary && (strings.HasPrefix(mediaType, "application/") || strings.HasPrefix(mediaType, "image/") ||
-		strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/") ||
-		strings.HasPrefix(mediaType, "model/") || strings.HasPrefix(mediaType, "font/")):
+	case rejectBinary && binaryMedia(mediaType):
 		return BinaryMIME
 	}
-	binaryAttachment := disposition != "" && rejectBinary &&
+	// An attachment with a binary encoding needs no filename to be a binary.
+	encoding = strings.ToLower(strings.TrimSpace(encoding))
+	if rejectBinary && leadingMediaType(disposition) == "attachment" && (encoding == "base64" || encoding == "binary") &&
 		!strings.HasPrefix(mediaType, "text/") && !strings.HasPrefix(mediaType, "message/") &&
-		(strings.EqualFold(encoding, "base64") || strings.EqualFold(encoding, "binary"))
-	if binaryAttachment || disposition != "" && rejectHTML && depth > 0 {
-		kind, params, _ := mime.ParseMediaType(disposition)
-		if filename := params["filename"]; filename != "" {
-			name := strings.ToLower(filename)
-			if rejectHTML && depth > 0 && (strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm")) {
-				return HTMLPart
-			}
-			if binaryAttachment && kind == "attachment" {
-				return BinaryMIME
-			}
+		!strings.HasPrefix(mediaType, "multipart/") {
+		return BinaryMIME
+	}
+	if disposition != "" && rejectHTML && depth > 0 {
+		_, params, _ := mime.ParseMediaType(disposition)
+		if name := strings.ToLower(params["filename"]); strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm") {
+			return HTMLAttachment
 		}
 	}
 	if depth == 4 {
@@ -193,14 +189,19 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, raw io
 	if !strings.HasPrefix(mediaType, "multipart/") {
 		return ""
 	}
-	_, params, err := mime.ParseMediaType(t)
+	params := mediaParams(t)
 	boundary := params["boundary"]
-	if err != nil || boundary == "" || len(boundary) > 70 {
-		return ""
+	if boundary == "" || len(boundary) > 70 {
+		// Without a trusted boundary, look for part headers in the whole text.
+		if raw != nil {
+			data, _ := io.ReadAll(raw)
+			return scanPartHeaders(string(data), rejectHTML, rejectBinary)
+		}
+		return scanPartHeaders(body+"\n"+tail, rejectHTML, rejectBinary)
 	}
 	protocol := ""
 	if mediaType == "multipart/signed" {
-		switch p := strings.ToLower(params["protocol"]); p {
+		switch p := strings.ToLower(strings.TrimSpace(params["protocol"])); p {
 		case "application/pgp-signature", "application/pkcs7-signature", "application/x-pkcs7-signature":
 			protocol = p
 		}
@@ -239,6 +240,84 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, raw io
 		}
 	}
 	return ""
+}
+
+var (
+	mediaParam     = regexp.MustCompile(`^\s*([^\s=;"()]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^";\s]+))\s*(?:\([^()]*\)\s*)*$`)
+	mediaParamName = regexp.MustCompile(`(?:^\s*([^\s=;*(]+))|([^\s=;"()]+)\s*(?:\([^()]*\)\s*)*=`)
+	quotedPair     = regexp.MustCompile(`\\(.)`)
+)
+
+// mediaParams reads Content-Type parameters leniently. A name given twice, in
+// RFC 2231 form, or anywhere in text that does not parse as name=value with
+// optional trailing comments maps to "": mail clients disagree on its value.
+func mediaParams(value string) map[string]string {
+	params := make(map[string]string)
+	untrust := func(text string) {
+		for _, m := range mediaParamName.FindAllStringSubmatch(text, -1) {
+			name, _, _ := strings.Cut(strings.ToLower(m[1]+m[2]), "*")
+			params[name] = ""
+		}
+	}
+	head, rest, _ := strings.Cut(value, ";")
+	if strings.ContainsAny(strings.TrimSpace(head), " \t(\"") {
+		untrust(value) // Text follows the media type: trust no parameter.
+		return params
+	}
+	for rest != "" {
+		end, quoted := 0, false
+		for ; end < len(rest) && (quoted || rest[end] != ';'); end++ {
+			if quoted && rest[end] == '\\' {
+				end++
+			} else if rest[end] == '"' {
+				quoted = !quoted
+			}
+		}
+		segment := rest[:min(end, len(rest))]
+		rest = rest[min(end+1, len(rest)):]
+		m := mediaParam.FindStringSubmatch(segment)
+		if m == nil {
+			untrust(segment)
+			continue
+		}
+		name, _, extended := strings.Cut(strings.ToLower(m[1]), "*")
+		v := m[3]
+		if v == "" {
+			v = quotedPair.ReplaceAllString(m[2], "$1")
+		}
+		if _, seen := params[name]; seen || extended {
+			v = ""
+		}
+		params[name] = v
+	}
+	return params
+}
+
+func binaryMedia(mediaType string) bool {
+	for _, prefix := range [...]string{"application/", "image/", "audio/", "video/", "model/", "font/"} {
+		if strings.HasPrefix(mediaType, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanPartHeaders reports a Content-Type line of a binary or HTML media type
+// anywhere in text, a binary first.
+func scanPartHeaders(text string, rejectHTML, rejectBinary bool) Code {
+	var code Code
+	for line := range strings.SplitSeq(text, "\n") {
+		if len(line) < 13 || !strings.EqualFold(line[:13], "content-type:") {
+			continue
+		}
+		switch media := leadingMediaType(line[13:]); {
+		case rejectBinary && binaryMedia(media):
+			return BinaryMIME
+		case rejectHTML && media == "text/html":
+			code = HTMLPart
+		}
+	}
+	return code
 }
 
 func fromMIMEBoundary(tail, boundary string) string {

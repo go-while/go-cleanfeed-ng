@@ -28,6 +28,7 @@ const (
 	Binary64       Code = "CF-BINARY-BASE64"
 	HTML           Code = "CF-HTML-ARTICLE"
 	HTMLPart       Code = "CF-HTML-MULTIPART"
+	HTMLAttachment Code = "CF-HTML-ATTACHMENT"
 	PathEmpty      Code = "CF-PATH-EMPTY-TOKEN"
 	RepeatBody     Code = "CF-EMP-MD5"
 	RepeatPHN      Code = "CF-EMP-PHN"
@@ -43,8 +44,12 @@ type Decision struct {
 // Article borrows the caller's unfolded header values and dot-unstuffed body.
 // Newsgroups and FollowupTo are the article's destinations as received.
 // Body may use LF or CRLF. Check retains none of these strings.
+// A non-empty Control marks a control message: like Cleanfeed, Check then
+// applies only the host and Path deny lists and the Path audit. Set it only
+// for articles the caller handles as control messages.
 type Article struct {
 	MessageID, From, Subject, Path, Newsgroups, FollowupTo string
+	Control                                                string
 	ContentType, TransferEncoding, Disposition             string
 	InjectionInfo, PostingHost, References                 string
 	Body                                                   string
@@ -253,7 +258,7 @@ func (f *Filter) Check(a Article) Decision {
 	} else if f.blockedPath(a.Path) {
 		result.Reject = BadPath
 	}
-	if result.Reject != "" {
+	if result.Reject != "" || a.Control != "" {
 		return result
 	}
 
