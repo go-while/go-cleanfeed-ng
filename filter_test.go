@@ -88,7 +88,7 @@ func TestRepeatsCountUniqueMessagesAndStayBounded(t *testing.T) {
 		a.Body = a.MessageID
 		f.Check(a)
 	}
-	for _, table := range []*recent{&f.repeats.body, &f.repeats.phn, &f.repeats.seen} {
+	for _, table := range []*recent{&f.repeats.body, &f.repeats.phn, &f.repeats.seenBody, &f.repeats.seenPHN} {
 		if len(table.lookup) > cfg.RepeatEntries || len(table.slots) != cfg.RepeatEntries {
 			t.Fatalf("repeat table exceeds its configured capacity")
 		}
@@ -155,5 +155,31 @@ func BenchmarkTextFeed(b *testing.B) {
 			b.Fatal(d)
 		}
 		i = (i + 1) % corpusSize
+	}
+}
+
+func TestConfigurableDetectors(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.SkipPathAudit = true
+	cfg.Thresholds.RawBase64Lines = 1
+	cfg.Thresholds.RepeatBody = 1
+	cfg.Thresholds.RepeatPoster = 0
+	f, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Thresholds.RawBase64Lines = 0 // New snapshots the configuration.
+	if d := f.Check(Article{Path: "relay!!!not-for-mail"}); d.Audit != "" {
+		t.Fatalf("disabled Path audit: %+v", d)
+	}
+	a := Article{Newsgroups: "comp.test", Body: strings.Repeat("M"+strings.Repeat("b", 74)+"=\n", 2)}
+	if d := f.Check(a); d.Reject != Binary64 {
+		t.Fatalf("configured Base64 threshold: %+v", d)
+	}
+	a = Article{MessageID: "<one@example.invalid>", Body: "same body text"}
+	f.Check(a)
+	a.MessageID = "<two@example.invalid>"
+	if d := f.Check(a); d.Audit != RepeatBody || d.Reject != "" {
+		t.Fatalf("configured repeat threshold: %+v", d)
 	}
 }

@@ -1,30 +1,96 @@
 # go-cleanfeed-ng
 
-`github.com/go-while/go-cleanfeed-ng` is an in-process Go filter for Usenet article intake. It borrows a caller's parsed article for a single synchronous check and returns stable Cleanfeed reason codes.
+An importable Go filter for Usenet article intake. In go-pugleaf it is **off by default**. Enabling it applies built-in rules for misplaced binaries, HTML, and excessive followup targets. It also counts suspicious repeats and malformed Path separators for audit. To block the text of a spam campaign, a sender, or a URL, supply site lists.
 
-```go
-import "github.com/go-while/go-cleanfeed-ng"
+## What enabling it does with an empty list directory
 
-cfg := cleanfeed.DefaultConfig()
-filter, err := cleanfeed.New(cfg)
-if err != nil {
-    return err
-}
-decision := filter.Check(cleanfeed.Article{
-    MessageID: "<123@example.invalid>",
-    Newsgroups: "comp.test",
-    Body: "An example article.",
-})
+| Check | What happens with the defaults |
+| --- | --- |
+| Misplaced binary | Refuses recognized binary MIME payloads, yEnc, uuencode, and raw Base64 candidates in groups that disallow binaries. The raw Base64 check looks for more than 150 Base64-like lines in the scan window. Every group in `Newsgroups` must permit binaries for the binary exception to apply. Built-in examples include `alt.binaries.*` and `comp.binaries.*`. |
+| HTML | Refuses top-level HTML or a multipart HTML part outside the applicable allowed hierarchies. Top-level HTML is allowed in `relcom.*` and `microsoft.*`. Multipart HTML is allowed in `pgsql.*`, `relcom.*`, and `gmane.*`. All destinations must qualify for the exception. |
+| Followup targets | Refuses more than 14 entries in `Followup-To`, using `Newsgroups` when that header is absent or empty. Go-pugleaf's own intake limits also apply. |
+| Malformed Path separators | Audits a leading or trailing `!` or a run of three or more. A valid `!!` between hops is accepted by this check. |
+| Repeated body | Audits when the recent count for an identical body exceeds five. This check covers bodies of 9 bytes through 256 KiB and skips articles with `References`. |
+| Repeated poster and destinations | Audits when the recent count for a posting identity and the same Newsgroups list exceeds 150. It prefers an `Injection-Info` posting account, then a posting host. With only a shared injector identity, a match is always audit-only. |
+
+The filter skips all its checks when every destination in both `Newsgroups` and the effective `Followup-To` is under `mailing.*` or `linux.*`.
+
+MIME checks exempt the recognized detached PGP or S/MIME signature in the second part of a matching `multipart/signed` message. Raw binary checks still inspect that body. Top-level Base64-encoded `text/*` is treated as text. Binary body scans on large articles use the first 256 KiB and the last 16 KiB. MIME inspection follows forwarded messages and multipart boundaries. When a large body is split, the MIME parser resumes at a matching outer boundary in the tail.
+
+Repeat counters decay with processing time. Each enabled detector uses one table for counts and a second for recent offers, each capped at 8,192 entries by default. The recent-offer table prevents an identical retry from incrementing a detector while its Message-ID and detector input are still tracked. Each bounded table evicts its least recently updated entry. A restart or a disable and re-enable clears the history. Go callers can set `RejectRepeats` to enforce repeat rules for exact bodies and strong posting identities. Go-pugleaf defaults to audit and lets admins enable rejection.
+
+An ordinary plain-text post advertising an unsolicited service can pass all the built-in checks. Put a matching expression in `bad_subject`, `bad_body`, or `bad_url` to refuse that campaign. A repeat audit in go-pugleaf counts the match and still lets the article continue.
+
+## What you can add with site lists
+
+The go-pugleaf Cleanfeed tab edits these lists. Before the first save, the editor reads them from `<data>/cfg/cleanfeed/`. Missing files are treated as empty.
+
+| File | What it matches or changes |
+| --- | --- |
+| `bad_paths` | Refuses a literal Path hop. |
+| `bad_hosts`, `bad_hosts_central` | Refuses a literal posting host or inferred injector. |
+| `bad_from`, `bad_subject` | Refuses a matching From or Subject header. With site policy configured, the `bad_from` list also checks Reply-To and Sender. |
+| `bad_body` | Refuses a match in the first 64 KiB of the body. For top-level Base64 text, the filter checks a bounded decoded prefix. |
+| `bad_url`, `bad_url_central` | Refuses a matching URL found in the same body prefix. The filter recognizes `http://`, `https://`, `ftp://`, and `www.`. |
+| `binary_groups` | Adds group patterns where binaries are allowed. |
+| `trusted_paths`, `trusted_hosts`, `trusted_from`, `trusted_message_ids` | Go callers can set `TrustedBypassContent` so a match skips From, Subject, body, and URL deny lists. The option is off by default. |
+
+Host and Path deny lists use case-insensitive literal values separated by whitespace. They accept inline `#` comments. Regex lists use one case-insensitive Go regular expression per line. Spaces and `#` within a pattern are preserved. A regex line starting with `#` is a comment. Invalid or unsupported expressions are reported with the filename and line number.
+
+A `bad_subject` file containing the following line refuses subjects such as `Exclusive campaign #2026`, ignoring case.
+
+```text
+^exclusive campaign #[0-9]{4}$
 ```
 
-The initial policy supports external deny lists, group exclusions and Followup-To counts, HTML and misplaced binary checks, bounded Base64 text and URL matching, Path structure audit, and bounded body and poster/group repeat detection. Repeat checks audit by default. Shared-injector repeat detection always audits. The library stores only bounded hashes and counters. High-cardinality traffic can evict an entry before its age would normally expire.
+## What this version cannot do
 
-Optional lists can be loaded with `LoadLists`; see the supported filenames in [lists.go](lists.go). Host and Path lists contain literal values. Other lists use Go regular expressions. For regex lists, each line is a whole pattern and lines beginning with `#` are comments. Literal lists accept whitespace-separated values and inline comments. Blank lines are ignored. Unsupported patterns report their filename and line. A caller can build a new filter before publishing it to concurrent callers.
+- **Run the Perl spam heuristics.** It has no built-in catalog of legacy bot signatures or weighted spam scoring. One site-list match can refuse an article by itself. It cannot combine several weak signals into a spam score or find near-duplicate bodies.
+- **Emulate the other repeat filters.** It lacks the Perl posting-host plus line count (PHL), posting-host in high-risk groups (PHR), and From or Sender plus Subject and line count (FSL) checks. Its two repeat checks keep their state in memory within one filter instance.
+- **Run as an INN Perl filter.** There are no INN control or cancel rules, Supersedes thresholds, INN reload hooks, INN reports, or executable `cleanfeed.local` support. Existing list files can be reused where their expressions are compatible with Go. Selected site rules can be expressed as guarded Go regular expressions.
 
-The behavioral references are [Cleanfeed-ng 2026.10.1](https://github.com/infybofh/cleanfeed-ng/tree/4e0ee702952e506cfaa41e769f14b07f11455b1b) and the [detached MIME signature fix](https://github.com/go-while/cleanfeed-ng/commit/282bf3d7480b34fef5b5d5efc7ff4cd068eac55c). This is an independently implemented subset. Legacy bot signatures and scoring, PHL/PHR/FSL, INN control/cancel and reload hooks, executable Perl configuration, persistent EMP state, and INN reports are outside this version. URL list hits are direct policy refusals in this version. Body fingerprints compare exact body text within the size cap. The initial media exceptions cover common legacy groups. Add site-specific binary groups in `binary_groups`, one Go expression per line.
+The behavioral references are [Cleanfeed-ng 2026.10.1](https://github.com/infybofh/cleanfeed-ng/tree/4e0ee702952e506cfaa41e769f14b07f11455b1b) and the [detached MIME signature fix](https://github.com/go-while/cleanfeed-ng/commit/282bf3d7480b34fef5b5d5efc7ff4cd068eac55c).
 
-## go-pugleaf
+## Using it in go-pugleaf
 
-In Admin → CFG, each intake has its own setting and starts off by default. Lists live under `<data>/cfg/cleanfeed/`. To reload edited lists, disable the setting, wait for the process to log that it is disabled, then re-enable it. Allow about 15 seconds for a running process to pick up a change. NNTP adds `+CF` to its initial greeting while its filter is active.
+Go to **Admin → Cleanfeed** and enable the intake you want. There are separate settings for the NNTP server (`POST`, `IHAVE`, and `TAKETHIS`, including traffic from `nntp-transfer` at the receiver), web posts, mbox-importer, and pugleaf-fetcher. The NNTP greeting adds `+CF` while the filter is active.
 
-A refusal can advance an archive import, fetch, or transfer checkpoint. To recover refused archive articles, disable filtering for that intake and replay the relevant input or range from the sender. For streaming transfer, account for its sender-side finished-ID cache. The mbox importer's database-free dry run applies its parser checks only. Its `-reimport` option can reopen an input recorded as done after filtering is disabled.
+The tab also controls which rules run, the followup and Base64 limits, repeat cutoffs and history size, the allowed or excluded groups, and all of the site lists. Set **Raw Base64 line limit** to zero to disable that heuristic. Zero matches a Perl filter that does not count such lines in CRLF articles. Binary MIME, yEnc, and uuencode continue to follow the binary policy. Saves validate the complete policy before updating the database. After the first save, the database supplies the policy and lists for all four intakes. Allow about 15 seconds for the running processes to apply changes. A changed policy resets each affected process’s in-memory repeat counts. Go-pugleaf applies refusals before storage and logs audit and rejection totals.
+
+To install a site profile, open **Load a policy profile**, paste a JSON object with `Policy` (a Go `Config`) and `Lists` (the list names and their file contents), and select **Load into form**. The preview keeps the current intake switches. Select **Save Cleanfeed settings** to persist it. Rules and group selectors under `Policy.Legacy` are editable from **Site policy**, alongside the main limits and lists. The filters compile expressions before applying a settings revision.
+
+The profile format can carry the crosspost limits of a Perl site, guarded subject and body rules in place of its local hooks, its sender and subject deny lists, and the PHN cutoff and exceptions. PHN uses the strongest available posting identity and treats shared injectors as audit-only. The moderated-group exception uses the NNTP intake's existing group lookup. The importer and fetcher share the same exception through a periodically refreshed list of moderated destinations. Web posting already refuses posts addressed to moderated groups. Repeat history starts empty in each running process and is bounded by the configured table size.
+
+A refusal can advance an archive import, fetch, or transfer checkpoint. To recover refused articles, disable filtering for that intake and replay the relevant input or range. For `nntp-transfer`, account for the sender's finished-ID cache. The mbox importer can reopen inputs marked done in its tracking database with `-reimport`. Its database-free `-dry-run` runs the importer checks without applying Cleanfeed.
+
+## Importing the Go package
+
+Create the filter once and reuse it for each parsed article. `Check` is synchronous and safe to call concurrently. An empty `Reject` means the caller can continue intake. `Audit` reports the first audit match and `Reject` reports the first refusal. Both use stable `CF-*` codes. The filter retains no article strings.
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"github.com/go-while/go-cleanfeed-ng"
+)
+
+func main() {
+	cfg := cleanfeed.DefaultConfig()
+	cfg.BadSubject = []string{`^exclusive campaign #[0-9]{4}$`}
+	filter, err := cleanfeed.New(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	decision := filter.Check(cleanfeed.Article{
+		MessageID:  "<123@example.invalid>",
+		Newsgroups: "comp.test",
+		Subject:    "Exclusive campaign #2026",
+		Body:       "An example article.",
+	})
+	fmt.Println(decision.Reject) // CF-BAD-SUBJECT
+}
+```

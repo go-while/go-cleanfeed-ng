@@ -11,22 +11,26 @@ import (
 type Code string
 
 const (
-	BadPath    Code = "CF-BAD-PATH"
-	BadHost    Code = "CF-BAD-HOST"
-	BadFrom    Code = "CF-BAD-FROM"
-	BadSubject Code = "CF-BAD-SUBJECT"
-	BadBody    Code = "CF-BAD-BODY"
-	BadURL     Code = "CF-BAD-URL"
-	Crosspost  Code = "CF-CROSSPOST"
-	BinaryMIME Code = "CF-BINARY-MIME"
-	BinaryYEnc Code = "CF-BINARY-YENC"
-	BinaryUU   Code = "CF-BINARY-UUENCODE"
-	Binary64   Code = "CF-BINARY-BASE64"
-	HTML       Code = "CF-HTML-ARTICLE"
-	HTMLPart   Code = "CF-HTML-MULTIPART"
-	PathEmpty  Code = "CF-PATH-EMPTY-TOKEN"
-	RepeatBody Code = "CF-EMP-MD5"
-	RepeatPHN  Code = "CF-EMP-PHN"
+	BadPath        Code = "CF-BAD-PATH"
+	BadHost        Code = "CF-BAD-HOST"
+	BadFrom        Code = "CF-BAD-FROM"
+	BadSender      Code = "CF-BAD-SENDER"
+	BadReplyTo     Code = "CF-BAD-REPLY-TO"
+	BadSubject     Code = "CF-BAD-SUBJECT"
+	BadBody        Code = "CF-BAD-BODY"
+	BadURL         Code = "CF-BAD-URL"
+	Crosspost      Code = "CF-CROSSPOST"
+	CrosspostTopic Code = "CF-CROSSPOST-TOPIC"
+	CrosspostTest  Code = "CF-CROSSPOST-TEST"
+	BinaryMIME     Code = "CF-BINARY-MIME"
+	BinaryYEnc     Code = "CF-BINARY-YENC"
+	BinaryUU       Code = "CF-BINARY-UUENCODE"
+	Binary64       Code = "CF-BINARY-BASE64"
+	HTML           Code = "CF-HTML-ARTICLE"
+	HTMLPart       Code = "CF-HTML-MULTIPART"
+	PathEmpty      Code = "CF-PATH-EMPTY-TOKEN"
+	RepeatBody     Code = "CF-EMP-MD5"
+	RepeatPHN      Code = "CF-EMP-PHN"
 )
 
 // Decision reports the first refusal and the first audit match, if present.
@@ -44,6 +48,26 @@ type Article struct {
 	ContentType, TransferEncoding, Disposition             string
 	InjectionInfo, PostingHost, References                 string
 	Body                                                   string
+	Sender, ReplyTo, XTrace                                string
+	Lines                                                  int
+	AllModerated                                           bool
+}
+
+// Thresholds controls three count-based detectors. Zero disables that detector.
+type Thresholds struct {
+	RawBase64Lines int
+	RepeatBody     int
+	RepeatPoster   int
+}
+
+const (
+	MaxBodyRepeatCutoff   = 84
+	MaxPosterRepeatCutoff = 199
+	MaxRepeatEntries      = 65536
+)
+
+func defaultThresholds() Thresholds {
+	return Thresholds{RawBase64Lines: 150, RepeatBody: 5, RepeatPoster: 150}
 }
 
 // Config describes the supported policy subset. Zero disables MaxFollowups
@@ -51,7 +75,10 @@ type Article struct {
 type Config struct {
 	MaxFollowups                                  int
 	RejectBinary                                  bool
+	RejectAllBinary                               bool
 	RejectHTML                                    bool
+	SkipPathAudit                                 bool
+	Thresholds                                    *Thresholds // nil uses the default thresholds
 	ExcludeGroupPrefixes                          []string
 	BinaryGroupPrefixes                           []string
 	BinaryGroupPatterns                           []string
@@ -64,12 +91,14 @@ type Config struct {
 
 	RepeatEntries int
 	RejectRepeats bool
+	Legacy        *LegacyPolicy
 }
 
 // DefaultConfig provides a text-feed policy. Repeat checks initially audit.
 func DefaultConfig() Config {
+	limits := defaultThresholds()
 	return Config{
-		MaxFollowups: 14, RejectBinary: true, RejectHTML: true,
+		MaxFollowups: 14, RejectBinary: true, RejectHTML: true, Thresholds: &limits,
 		ExcludeGroupPrefixes: []string{"mailing.", "linux."},
 		BinaryGroupPrefixes: []string{
 			"alt.binaries.", "comp.binaries.", "de.alt.dateien", "fur.artwork",
@@ -85,6 +114,8 @@ func DefaultConfig() Config {
 // Filter holds compiled policy and bounded recent history. It is safe for
 // concurrent use. Build a new Filter before replacing the current one.
 type Filter struct {
+	legacy                                           *legacyFilter
+	limits                                           Thresholds
 	binaryGroups                                     *regexp.Regexp
 	cfg                                              Config
 	badPaths, badHosts                               map[string]struct{}
@@ -100,14 +131,28 @@ const (
 )
 
 func New(cfg Config) (*Filter, error) {
-	if cfg.MaxFollowups < 0 || cfg.RepeatEntries < 0 || cfg.RepeatEntries > 65536 {
+	if cfg.MaxFollowups < 0 || cfg.RepeatEntries < 0 || cfg.RepeatEntries > MaxRepeatEntries {
 		return nil, fmt.Errorf("invalid followup limit or repeat table size")
 	}
+	limits := defaultThresholds()
+	if cfg.Thresholds != nil {
+		limits = *cfg.Thresholds
+	}
+	if limits.RawBase64Lines < 0 || limits.RepeatBody < 0 || limits.RepeatBody > MaxBodyRepeatCutoff ||
+		limits.RepeatPoster < 0 || limits.RepeatPoster > MaxPosterRepeatCutoff {
+		return nil, fmt.Errorf("invalid Cleanfeed detector threshold")
+	}
+	cfg.Thresholds = nil
 	cfg.ExcludeGroupPrefixes = append([]string(nil), cfg.ExcludeGroupPrefixes...)
 	cfg.BinaryGroupPrefixes = append([]string(nil), cfg.BinaryGroupPrefixes...)
 	cfg.HTMLGroupPrefixes = append([]string(nil), cfg.HTMLGroupPrefixes...)
 	cfg.MultipartHTMLGroupPrefixes = append([]string(nil), cfg.MultipartHTMLGroupPrefixes...)
-	f := &Filter{cfg: cfg}
+	legacy, err := compileLegacy(cfg.Legacy)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Legacy = nil
+	f := &Filter{cfg: cfg, limits: limits, legacy: legacy}
 	f.badPaths = set(cfg.BadPaths)
 	f.badHosts = set(cfg.BadHosts)
 	for _, rule := range []struct {
@@ -136,8 +181,8 @@ func New(cfg Config) (*Filter, error) {
 	f.cfg.BinaryGroupPatterns = nil
 	f.cfg.BadFrom, f.cfg.BadSubject, f.cfg.BadBody, f.cfg.BadURL = nil, nil, nil, nil
 	f.cfg.TrustedPath, f.cfg.TrustedHost, f.cfg.TrustedFrom, f.cfg.TrustedMessageID = nil, nil, nil, nil
-	if cfg.RepeatEntries > 0 {
-		f.repeats = newRepeatState(cfg.RepeatEntries)
+	if cfg.RepeatEntries > 0 && (limits.RepeatBody > 0 || limits.RepeatPoster > 0) {
+		f.repeats = newRepeatState(cfg.RepeatEntries, limits)
 	}
 	return f, nil
 }
@@ -190,30 +235,86 @@ func (f *Filter) Check(a Article) Decision {
 		return Decision{}
 	}
 	var result Decision
-	if malformedPath(a.Path) {
+	if !cfg.SkipPathAudit && malformedPath(a.Path) {
 		result.Audit = PathEmpty
 	}
-	injector, host, account := postingIdentity(a)
+	var injector, host, account string
+	var identity poster
+	if f.legacy == nil {
+		injector, host, account = postingIdentity(a)
+	} else {
+		identity = legacyPoster(a, f.legacy.phnIgnoreHost)
+		host = identity.host
+	}
 	if _, blocked := f.badHosts[strings.ToLower(host)]; host != "" && blocked {
 		result.Reject = BadHost
-	} else if _, blocked := f.badHosts[strings.ToLower(injector)]; injector != "" && blocked {
+	} else if _, blocked := f.badHosts[strings.ToLower(injector)]; f.legacy == nil && injector != "" && blocked {
 		result.Reject = BadHost
 	} else if f.blockedPath(a.Path) {
 		result.Reject = BadPath
-	} else if cfg.MaxFollowups > 0 && groupCount(followups) > cfg.MaxFollowups {
-		result.Reject = Crosspost
-	} else {
-		result.Reject = f.contentDecision(a, host)
 	}
-	if result.Reject == "" && f.repeats != nil {
-		code, weak := f.repeats.check(a, injector, host, account)
-		if code != "" && cfg.RejectRepeats && !weak {
-			result.Reject = code
-		} else if result.Audit == "" {
-			result.Audit = code
+	if result.Reject != "" {
+		return result
+	}
+
+	if f.legacy != nil {
+		result.Reject = matchArticleRules(f.legacy.early, a, followups, f.legacy.reports)
+		if result.Reject != "" {
+			return result
 		}
 	}
+	n := groupCount(followups)
+	if cfg.MaxFollowups > 0 && n > cfg.MaxFollowups {
+		result.Reject = Crosspost
+		return result
+	}
+	if f.legacy != nil {
+		if code := f.legacy.crosspost(a.Newsgroups, followups, n); code != "" {
+			result.Reject = code
+			return result
+		}
+	}
+	binaryGroup := (cfg.RejectBinary || f.legacy != nil && f.legacy.policy.SkipBinaryPHN) && allGroups(a.Newsgroups, cfg.BinaryGroupPrefixes, f.binaryGroups)
+	result.Reject = f.mediaDecision(a, binaryGroup)
+	if result.Reject != "" {
+		return result
+	}
+	if f.legacy == nil {
+		result.Reject = f.matchContent(a, host)
+		if result.Reject == "" {
+			f.checkRepeats(&result, a, injector, host, account, nil, f.limits)
+		}
+		return result
+	}
+
+	limits := f.limits
+	if limits.RepeatPoster > 0 && (!f.legacy.phnEligible(a, followups, binaryGroup) ||
+		identity.identity != "" && match(f.legacy.phnExempt, identity.identity) ||
+		identity.injector != "" && match(f.legacy.phnExempt, identity.injector)) {
+		limits.RepeatPoster = 0
+	}
+	if limits.RepeatPoster > 0 || limits.RepeatBody > 0 {
+		f.checkRepeats(&result, a, identity.injector, "", "", &identity, limits)
+	}
+	if result.Reject == "" {
+		result.Reject = f.matchContent(a, host)
+	}
+	if result.Reject == "" {
+		result.Reject = matchArticleRules(f.legacy.late, a, followups, f.legacy.reports)
+	}
 	return result
+}
+
+func (f *Filter) checkRepeats(result *Decision, a Article, injector, host, account string, identity *poster, limits Thresholds) {
+	if f.repeats == nil {
+		return
+	}
+	code, weak := f.repeats.check(a, injector, host, account, limits, identity)
+	if code != "" && f.cfg.RejectRepeats && !weak {
+		result.Reject = code
+	} else if result.Audit == "" {
+		result.Audit = code
+	}
 }
 
 func (f *Filter) blockedPath(path string) bool {
@@ -228,8 +329,8 @@ func (f *Filter) blockedPath(path string) bool {
 	return false
 }
 
-func (f *Filter) contentDecision(a Article, host string) Code {
-	rejectBinary := f.cfg.RejectBinary && !allGroups(a.Newsgroups, f.cfg.BinaryGroupPrefixes, f.binaryGroups)
+func (f *Filter) mediaDecision(a Article, binaryGroup bool) Code {
+	rejectBinary := f.cfg.RejectAllBinary || f.cfg.RejectBinary && !binaryGroup
 	rejectHTML := false
 	mediaType := leadingMediaType(a.ContentType)
 	if f.cfg.RejectHTML {
@@ -240,14 +341,19 @@ func (f *Filter) contentDecision(a Article, host string) Code {
 			rejectHTML = !allGroups(a.Newsgroups, f.cfg.MultipartHTMLGroupPrefixes, nil)
 		}
 	}
-	if code := classify(a, mediaType, rejectHTML, rejectBinary); code != "" {
-		return code
-	}
+	return classify(a, mediaType, rejectHTML, rejectBinary, f.limits.RawBase64Lines)
+}
+
+func (f *Filter) matchContent(a Article, host string) Code {
 	if f.cfg.TrustedBypassContent && (match(f.trustedPath, a.Path) || match(f.trustedHost, host) ||
 		match(f.trustedFrom, a.From) || match(f.trustedID, a.MessageID)) {
 		return ""
 	}
 	switch {
+	case f.legacy != nil && match(f.from, a.ReplyTo):
+		return BadReplyTo
+	case f.legacy != nil && match(f.from, a.Sender):
+		return BadSender
 	case match(f.from, a.From):
 		return BadFrom
 	case match(f.subject, a.Subject):

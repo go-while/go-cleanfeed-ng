@@ -5,6 +5,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/mail"
 	"regexp"
 	"strings"
 )
@@ -72,7 +73,7 @@ func hasURLMarker(body string) bool {
 	}
 }
 
-func classify(a Article, mediaType string, rejectHTML, rejectBinary bool) Code {
+func classify(a Article, mediaType string, rejectHTML, rejectBinary bool, rawBase64Lines int) Code {
 	if !rejectHTML && !rejectBinary {
 		return ""
 	}
@@ -83,7 +84,11 @@ func classify(a Article, mediaType string, rejectHTML, rejectBinary bool) Code {
 		head = head[:binaryHead]
 	}
 	if a.ContentType != "" || a.Disposition != "" {
-		if c := classifyMIME(a.ContentType, mediaType, a.Disposition, a.TransferEncoding, head, nil, rejectHTML, rejectBinary, 0); c != "" {
+		mimeTail := tail
+		if len(tail) > 0 && a.Body[len(a.Body)-len(tail)-1] != '\n' {
+			_, mimeTail, _ = strings.Cut(tail, "\n")
+		}
+		if c := classifyMIME(a.ContentType, mediaType, a.Disposition, a.TransferEncoding, head, mimeTail, nil, rejectHTML, rejectBinary, 0); c != "" {
 			return c
 		}
 	}
@@ -130,9 +135,9 @@ func classify(a Article, mediaType string, rejectHTML, rejectBinary bool) Code {
 			} else {
 				uu = 0
 			}
-			if len(line) >= 59 && len(line) <= 78 && base64Line(line) {
+			if rawBase64Lines > 0 && len(line) >= 59 && len(line) <= 78 && base64Line(line) {
 				b64++
-				if b64 > 150 {
+				if b64 > rawBase64Lines {
 					return Binary64
 				}
 			}
@@ -146,7 +151,7 @@ func leadingMediaType(value string) string {
 	return strings.ToLower(strings.TrimSpace(t))
 }
 
-func classifyMIME(t, mediaType, disposition, encoding, body string, raw io.Reader, rejectHTML, rejectBinary bool, depth int) Code {
+func classifyMIME(t, mediaType, disposition, encoding, body, tail string, raw io.Reader, rejectHTML, rejectBinary bool, depth int) Code {
 	switch {
 	case rejectHTML && mediaType == "text/html":
 		return HTML
@@ -155,14 +160,37 @@ func classifyMIME(t, mediaType, disposition, encoding, body string, raw io.Reade
 		strings.HasPrefix(mediaType, "model/") || strings.HasPrefix(mediaType, "font/")):
 		return BinaryMIME
 	}
-	if rejectBinary && disposition != "" && !strings.HasPrefix(mediaType, "text/") && !strings.HasPrefix(mediaType, "message/") &&
-		(strings.EqualFold(encoding, "base64") || strings.EqualFold(encoding, "binary")) {
+	binaryAttachment := disposition != "" && rejectBinary &&
+		!strings.HasPrefix(mediaType, "text/") && !strings.HasPrefix(mediaType, "message/") &&
+		(strings.EqualFold(encoding, "base64") || strings.EqualFold(encoding, "binary"))
+	if binaryAttachment || disposition != "" && rejectHTML && depth > 0 {
 		kind, params, _ := mime.ParseMediaType(disposition)
-		if kind == "attachment" && params["filename"] != "" {
-			return BinaryMIME
+		if filename := params["filename"]; filename != "" {
+			name := strings.ToLower(filename)
+			if rejectHTML && depth > 0 && (strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm")) {
+				return HTMLPart
+			}
+			if binaryAttachment && kind == "attachment" {
+				return BinaryMIME
+			}
 		}
 	}
-	if depth == 4 || !strings.HasPrefix(mediaType, "multipart/") {
+	if depth == 4 {
+		return ""
+	}
+	if mediaType == "message/rfc822" || mediaType == "message/global" {
+		if raw == nil {
+			raw = strings.NewReader(body)
+		}
+		msg, err := mail.ReadMessage(raw)
+		if err != nil {
+			return ""
+		}
+		t := msg.Header.Get("Content-Type")
+		return classifyMIME(t, leadingMediaType(t), msg.Header.Get("Content-Disposition"), msg.Header.Get("Content-Transfer-Encoding"),
+			"", tail, msg.Body, rejectHTML, rejectBinary, depth+1)
+	}
+	if !strings.HasPrefix(mediaType, "multipart/") {
 		return ""
 	}
 	_, params, err := mime.ParseMediaType(t)
@@ -180,6 +208,16 @@ func classifyMIME(t, mediaType, disposition, encoding, body string, raw io.Reade
 	if raw == nil {
 		raw = strings.NewReader(body)
 	}
+	if tail != "" && protocol != "" && fromMIMEBoundary(body, boundary) == "" {
+		// The second part is special. Only bridge the gap when the opening
+		// window establishes where counting parts began.
+		tail = ""
+	}
+	if suffix := fromMIMEBoundary(tail, boundary); suffix != "" {
+		// Resume only at an actual outer delimiter. A payload line in the
+		// discarded region must never be treated as an attachment header.
+		raw = io.MultiReader(raw, strings.NewReader("\r\n"), strings.NewReader(suffix))
+	}
 	reader := multipart.NewReader(raw, boundary)
 	for n := 1; n <= 64; n++ {
 		part, err := reader.NextRawPart()
@@ -192,13 +230,30 @@ func classifyMIME(t, mediaType, disposition, encoding, body string, raw io.Reade
 			continue
 		}
 		code := classifyMIME(t, kind, part.Header.Get("Content-Disposition"), part.Header.Get("Content-Transfer-Encoding"),
-			"", part, rejectHTML, rejectBinary, depth+1)
+			"", "", part, rejectHTML, rejectBinary, depth+1)
 		if code == HTML {
 			return HTMLPart
 		}
 		if code != "" {
 			return code
 		}
+	}
+	return ""
+}
+
+func fromMIMEBoundary(tail, boundary string) string {
+	for tail != "" {
+		line, rest, complete := strings.Cut(tail, "\n")
+		if delimiter, ok := strings.CutPrefix(line, "--"); ok {
+			delimiter = strings.TrimRight(delimiter, " \t\r")
+			switch {
+			case delimiter == boundary+"--":
+				return ""
+			case complete && delimiter == boundary:
+				return tail
+			}
+		}
+		tail = rest
 	}
 	return ""
 }
