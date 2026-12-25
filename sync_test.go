@@ -64,6 +64,15 @@ func TestCleanfeed20261218Behaviour(t *testing.T) {
 		{"line of blanks before a part header", mixed(" \nContent-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
 		{"line of blanks in a folded field", mixed("Content-Type:\n\t\r\n text/html\n\n<p>"), HTMLPart},
 		{"line of blanks in a forwarded header", mixed("Content-Type: message/rfc822\n\nSubject: x\n\t\nContent-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
+		{"line of blanks ends a nested header", mixed("Content-Type: multipart/mixed; boundary=in\n \n--in\nContent-Type: application/zip\n\nUEsDBA==\n--in--"), BinaryMIME},
+		{"line of blanks ends a nested header, CRLF", mixed("Content-Type: multipart/alternative; boundary=in\r\n\t\r\n--in\r\nContent-Type: text/html\r\n\r\n<p>\r\n--in--"), HTMLPart},
+		{"nested delimiter right behind the header", mixed("Content-Type: multipart/mixed; boundary=in\n--in\nContent-Type: application/zip\n\nUEsDBA==\n--in--"), BinaryMIME},
+		{"line of blanks before a forwarded header", mixed("Content-Type: message/rfc822\n \nContent-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
+		{"line of blanks in a header, forward behind it", mixed("Content-Type: message/rfc822\n \nX: y\n\nContent-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
+		{"line of blanks in a forward with a nested part", mixed("Content-Type: message/rfc822\n\nContent-Type: multipart/mixed; boundary=in\n \n--in\nContent-Type: application/zip\n\nUEsDBA==\n--in--"), BinaryMIME},
+		{"signature behind a line of blanks", Article{ContentType: "multipart/signed; boundary=part; protocol=application/pgp-signature",
+			Body: "--part\n \ntext\n--part\nContent-Type: application/pgp-signature\n \n" + armor + "--part--\n"}, ""},
+		{"text behind a line of blanks", mixed("Content-Type: text/plain\n \nhello\nworld: x\n\nmore"), ""},
 		{"decoy field before an untrusted delimiter", Article{ContentType: "multipart/mixed; boundary*=''part",
 			Body: "Content-Type: text/plain\n--part\nContent-Type: application/zip\n\nUEsDBA==\n--part--\n"}, BinaryMIME},
 		{"decoy field at the end of a part", Article{ContentType: "multipart/mixed; boundary*=''part",
@@ -137,8 +146,10 @@ func TestHostileBodiesStayLinear(t *testing.T) {
 		"yEnc mentions":   fill("x =ybegin "),
 		"yEnc blanks":     "x" + fill(" ") + "=ybegin",
 		"nested":          "--part\n" + fill("Content-Type: multipart/mixed; boundary=part\n\n--part\n"),
-		"header blocks":   fill("Content-Type: text/plain\n\n"),
-		"header lines":    "--part\n" + fill("Content-Type: text/plain\n"),
+		"two readings": "--part\n" + strings.Repeat("Content-Type: message/rfc822\n \nX: y\n\n", 5) +
+			fill("Content-Type: multipart/mixed; boundary=part\n \nx\n"),
+		"header blocks": fill("Content-Type: text/plain\n\n"),
+		"header lines":  "--part\n" + fill("Content-Type: text/plain\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()

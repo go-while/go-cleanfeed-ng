@@ -168,8 +168,13 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, reject
 	}
 	if mediaType == "message/rfc822" || mediaType == "message/global" {
 		h, forwarded := partHeader(body, false)
-		return classifyMIME(h.contentType, leadingMediaType(h.contentType), h.disposition, h.encoding,
-			forwarded, tail, rejectHTML, rejectBinary, depth+1)
+		for _, content := range contentReadings(body, forwarded) {
+			if c := classifyMIME(h.contentType, leadingMediaType(h.contentType), h.disposition, h.encoding,
+				content, tail, rejectHTML, rejectBinary, depth+1); c != "" {
+				return c
+			}
+		}
+		return ""
 	}
 	if !strings.HasPrefix(mediaType, "multipart/") {
 		return ""
@@ -199,7 +204,12 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, reject
 		h, content := partHeader(part, false)
 		kind := leadingMediaType(h.contentType)
 		signature := n == 2 && protocol != "" && protocol == kind
-		code = classifyMIME(h.contentType, kind, h.disposition, h.encoding, content, "", rejectHTML, rejectBinary && !signature, depth+1)
+		for _, content := range contentReadings(part, content) {
+			code = classifyMIME(h.contentType, kind, h.disposition, h.encoding, content, "", rejectHTML, rejectBinary && !signature, depth+1)
+			if code != "" {
+				break
+			}
+		}
 		if code == HTML {
 			code = HTMLPart
 		}
@@ -317,6 +327,25 @@ func partHeader(part string, atDelimiter bool) (fields partFields, content strin
 		}
 	}
 	return fields, part
+}
+
+// contentReadings returns the content of a part as partHeader found it and, if
+// different, as a client reads it that ends the header at the first line of
+// blanks, line starting with "--" or line that is no field. Either may show a
+// nested part that the other hides.
+func contentReadings(part, content string) []string {
+	for rest := part; rest != ""; {
+		line, next, _ := strings.Cut(rest, "\n")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "--") ||
+			line[0] != ' ' && line[0] != '\t' && !strings.Contains(line, ":") {
+			if len(rest) > len(content)+len("\r\n") {
+				return []string{content, rest}
+			}
+			break
+		}
+		rest = next
+	}
+	return []string{content}
 }
 
 // unfold joins value with the folded lines at the start of rest and returns
