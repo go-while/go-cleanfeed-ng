@@ -6,16 +6,16 @@ An importable Go filter for Usenet article intake. In go-pugleaf it is **off by 
 
 | Check | What happens with the defaults |
 | --- | --- |
-| Misplaced binary | Refuses recognized binary MIME payloads, yEnc, uuencode, and raw Base64 candidates in groups that disallow binaries. The raw Base64 check looks for more than 150 Base64-like lines in the scan window. Every group in `Newsgroups` must permit binaries for the binary exception to apply. Built-in examples include `alt.binaries.*` and `comp.binaries.*`. |
+| Misplaced binary | Refuses recognized binary MIME payloads, yEnc, uuencode, and raw Base64 candidates in groups that disallow binaries. Any line that starts with `=ybegin` is yEnc, wherever it stands in the body. The raw Base64 check looks for more than 150 Base64-like lines in the scan window. Every group in `Newsgroups` must permit binaries for the binary exception to apply. Built-in examples include `alt.binaries.*` and `comp.binaries.*`. |
 | HTML | Refuses top-level HTML or a multipart HTML part outside the applicable allowed hierarchies. Top-level HTML is allowed in `relcom.*` and `microsoft.*`. Multipart HTML is allowed in `pgsql.*`, `relcom.*`, and `gmane.*`. All destinations must qualify for the exception. |
-| Followup targets | Refuses more than 14 entries in `Followup-To`, using `Newsgroups` when that header is absent or empty. Go-pugleaf's own intake limits also apply. |
+| Followup targets | Refuses more than 14 entries in `Followup-To`, using `Newsgroups` when that header is absent or empty. `Followup-To: poster` counts as no group. Go-pugleaf's own intake limits also apply. |
 | Malformed Path separators | Audits a leading or trailing `!` or a run of three or more. A valid `!!` between hops is accepted by this check. |
 | Repeated body | Audits when the recent count for an identical body exceeds five. This check covers bodies of 9 bytes through 256 KiB and skips articles with `References`. |
 | Repeated poster and destinations | Audits when the recent count for a posting identity and the same Newsgroups list exceeds 150. It prefers an `Injection-Info` posting account, then a posting host. With only a shared injector identity, a match is always audit-only. |
 
 The filter skips all its checks when every destination in both `Newsgroups` and the effective `Followup-To` is under `mailing.*` or `linux.*`. For a control message (a caller that sets `Article.Control`), it applies only the host and Path deny lists and the Path audit, as Cleanfeed does. Set `Control` only for articles your intake handles as control messages.
 
-MIME checks exempt the recognized detached PGP or S/MIME signature in the second part of a matching `multipart/signed` message. Raw binary checks still inspect that body. The exemption needs `protocol` and `boundary` given once, not in RFC 2231 form, and not next to a parameter that does not parse. Without a trusted boundary, the filter looks for a binary or HTML `Content-Type` line anywhere in the body. An attachment with a Base64 or binary encoding is a binary even without a filename. Top-level Base64-encoded `text/*` is treated as text. Binary body scans on large articles use the first 256 KiB and the last 16 KiB. MIME inspection follows forwarded messages and multipart boundaries. When a large body is split, the MIME parser resumes at a matching outer boundary in the tail.
+MIME checks exempt the recognized detached PGP or S/MIME signature in the second part of a matching `multipart/signed` message. Raw binary checks still inspect that body. A PGP signature or public key part in ASCII armor is text at any depth. The exemption needs `protocol` and `boundary` given once, not in RFC 2231 form, and not next to a parameter that does not parse. Without a trusted boundary, the filter looks for a binary or HTML `Content-Type` line anywhere in the body. An attachment with a Base64 or binary encoding is a binary even without a filename. The lines of a top-level Base64-encoded `text/*` body do not count as raw Base64; yEnc and uuencode in it still do. The uuencode and raw Base64 scans of large articles use the first 256 KiB and the last 16 KiB. MIME inspection follows forwarded messages and multipart boundaries. When a large body is split, the MIME parser resumes at a matching outer boundary in the tail.
 
 Repeat counters decay with processing time. Each enabled detector uses one table for counts and a second for recent offers, each capped at 8,192 entries by default. The recent-offer table prevents an identical retry from incrementing a detector while its Message-ID and detector input are still tracked. Each bounded table evicts its least recently updated entry. A restart or a disable and re-enable clears the history. Go callers can set `RejectRepeats` to enforce repeat rules for exact bodies and strong posting identities. Go-pugleaf defaults to audit and lets admins enable rejection.
 
@@ -35,7 +35,7 @@ The go-pugleaf Cleanfeed tab edits these lists. Before the first save, the edito
 | `binary_groups` | Adds group patterns where binaries are allowed. |
 | `trusted_paths`, `trusted_hosts`, `trusted_from`, `trusted_message_ids` | Go callers can set `TrustedBypassContent` so a match skips From, Subject, body, and URL deny lists. The option is off by default. |
 
-Host and Path deny lists use case-insensitive literal values separated by whitespace. They accept inline `#` comments. Regex lists use one case-insensitive Go regular expression per line. Spaces and `#` within a pattern are preserved. A regex line starting with `#` is a comment. Invalid or unsupported expressions are reported with the filename and line number.
+Host and Path deny lists use case-insensitive literal values separated by whitespace. They accept inline `#` comments. Regex lists use one case-insensitive Go regular expression per line. Spaces and `#` within a pattern are preserved. A regex line starting with `#` is a comment. An empty alternative at either end of a line (`offer|`) is dropped, since it would match every article. Invalid or unsupported expressions are reported with the filename and line number.
 
 A `bad_subject` file containing the following line refuses subjects such as `Exclusive campaign #2026`, ignoring case.
 
@@ -49,7 +49,7 @@ A `bad_subject` file containing the following line refuses subjects such as `Exc
 - **Emulate the other repeat filters.** It lacks the Perl posting-host plus line count (PHL), posting-host in high-risk groups (PHR), and From or Sender plus Subject and line count (FSL) checks. Its two repeat checks keep their state in memory within one filter instance.
 - **Run as an INN Perl filter.** There are no INN control or cancel rules, Supersedes thresholds, INN reload hooks, INN reports, or executable `cleanfeed.local` support. Existing list files can be reused where their expressions are compatible with Go. Selected site rules can be expressed as guarded Go regular expressions.
 
-The behavioral references are [Cleanfeed-ng 2026.10.1](https://github.com/infybofh/cleanfeed-ng/tree/4e0ee702952e506cfaa41e769f14b07f11455b1b) and the go-while fork release [2026.12.6-gw](https://github.com/go-while/cleanfeed-ng/tree/a3e6aa661bc04eda520c6a7f8aa162fe834a8fd6).
+The behavioral references are [Cleanfeed-ng 2026.10.1](https://github.com/infybofh/cleanfeed-ng/tree/4e0ee702952e506cfaa41e769f14b07f11455b1b) and its integration branch at [1385eaf](https://github.com/infybofh/cleanfeed-ng/tree/1385eaf1cf7329f2c0e9ce789b4f369abcc8a49f) (2026-12-18).
 
 ## Using it in go-pugleaf
 

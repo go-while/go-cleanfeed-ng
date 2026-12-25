@@ -206,24 +206,45 @@ func compileRules(name string, patterns []string) (*regexp.Regexp, error) {
 	}
 	var expr strings.Builder
 	for i, pattern := range patterns {
+		pattern = trimEmptyAlternatives(pattern)
+		if pattern == "" {
+			continue
+		}
 		if i == maxListEntries || len(pattern) > maxPatternBytes-expr.Len()-8 {
 			return nil, fmt.Errorf("%s: pattern limit exceeded", name)
 		}
 		if _, err := regexp.Compile(pattern); err != nil {
 			return nil, fmt.Errorf("%s pattern %d: %w", name, i+1, err)
 		}
-		if i != 0 {
+		if expr.Len() != 0 {
 			expr.WriteByte('|')
 		}
 		expr.WriteString("(?i:")
 		expr.WriteString(pattern)
 		expr.WriteByte(')')
 	}
+	if expr.Len() == 0 {
+		return nil, nil
+	}
 	r, err := regexp.Compile(expr.String())
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return r, nil
+}
+
+// trimEmptyAlternatives drops unescaped "|" at either end of a list rule. The
+// empty alternative they leave would match every article.
+func trimEmptyAlternatives(pattern string) string {
+	pattern = strings.TrimLeft(pattern, "|")
+	for strings.HasSuffix(pattern, "|") {
+		head := pattern[:len(pattern)-1]
+		if (len(head)-len(strings.TrimRight(head, `\`)))%2 != 0 {
+			break
+		}
+		pattern = head
+	}
+	return pattern
 }
 
 func match(re *regexp.Regexp, s string) bool {
@@ -235,8 +256,15 @@ func (f *Filter) Check(a Article) Decision {
 	if followups == "" {
 		followups = a.Newsgroups
 	}
+	if strings.TrimSpace(followups) == "poster" {
+		followups = "" // A reply by mail adds no destination.
+	}
+	if strings.ContainsAny(a.Path, " \t\r\n") {
+		a.Path = strings.Join(strings.Fields(a.Path), "") // As innd reads it.
+	}
 	cfg := &f.cfg
-	if allGroups(a.Newsgroups, cfg.ExcludeGroupPrefixes, nil) && allGroups(followups, cfg.ExcludeGroupPrefixes, nil) {
+	if allGroups(a.Newsgroups, cfg.ExcludeGroupPrefixes, nil) &&
+		(followups == "" || allGroups(followups, cfg.ExcludeGroupPrefixes, nil)) {
 		return Decision{}
 	}
 	var result Decision

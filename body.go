@@ -4,8 +4,6 @@ import (
 	"encoding/base64"
 	"io"
 	"mime"
-	"mime/multipart"
-	"net/mail"
 	"regexp"
 	"strings"
 )
@@ -15,15 +13,7 @@ const (
 	binaryTail = 16 * 1024
 )
 
-var (
-	yEncStart = regexp.MustCompile(`(?i)^=ybegin\b`)
-	yEncPart  = regexp.MustCompile(`(?i)^=ypart\b`)
-	yEncEnd   = regexp.MustCompile(`(?i)^=yend\b`)
-	yEncName  = regexp.MustCompile(`(?i)(?:^|[ \t])name[ \t]*=[ \t]*\S`)
-	yEncSize  = regexp.MustCompile(`(?i)(?:^|[ \t])size[ \t]*=[ \t]*[0-9]`)
-	yEncLine  = regexp.MustCompile(`(?i)(?:^|[ \t])(?:line|part)[ \t]*=[ \t]*[0-9]`)
-	uuStart   = regexp.MustCompile(`(?i)^begin[ \t]+[0-7]{3,4}[ \t]+\S`)
-)
+var uuStart = regexp.MustCompile(`(?i)^begin[ \t]+[0-7]{3,4}[ \t]+\S`)
 
 var urlPattern = regexp.MustCompile(`(?i)\b(?:https?://|ftp://|www\.)[^\s<>"']+`)
 
@@ -88,18 +78,19 @@ func classify(a Article, mediaType string, rejectHTML, rejectBinary bool, rawBas
 		if len(tail) > 0 && a.Body[len(a.Body)-len(tail)-1] != '\n' {
 			_, mimeTail, _ = strings.Cut(tail, "\n")
 		}
-		if c := classifyMIME(a.ContentType, mediaType, a.Disposition, a.TransferEncoding, head, mimeTail, nil, rejectHTML, rejectBinary, 0); c != "" {
+		if c := classifyMIME(a.ContentType, mediaType, a.Disposition, a.TransferEncoding, head, mimeTail, rejectHTML, rejectBinary, 0); c != "" {
 			return c
 		}
 	}
 	if !rejectBinary {
 		return ""
 	}
-	text64 := strings.HasPrefix(mediaType, "text/") && strings.EqualFold(strings.TrimSpace(a.TransferEncoding), "base64")
-	if text64 {
-		return ""
+	if hasYEncBegin(a.Body) {
+		return BinaryYEnc
 	}
-	var seenYEnc, seenYEncMarker bool
+	if strings.HasPrefix(mediaType, "text/") && strings.EqualFold(strings.TrimSpace(a.TransferEncoding), "base64") {
+		rawBase64Lines = 0 // The lines of an encoded text body are no raw Base64.
+	}
 	var uu, b64 int
 	for _, window := range [2]string{head, tail} {
 		uu = 0 // A truncated gap cannot join two runs of uuencoded lines.
@@ -108,20 +99,6 @@ func classify(a Article, mediaType string, rejectHTML, rejectBinary bool, rawBas
 			if len(line) == 0 {
 				uu = 0
 				continue
-			}
-			if line[0] == '=' {
-				switch {
-				case yEncStart.MatchString(line):
-					seenYEnc = true
-					if yEncName.MatchString(line) && yEncSize.MatchString(line) && yEncLine.MatchString(line) {
-						return BinaryYEnc
-					}
-				case yEncEnd.MatchString(line), yEncPart.MatchString(line):
-					seenYEncMarker = true
-				}
-				if seenYEnc && seenYEncMarker {
-					return BinaryYEnc
-				}
 			}
 			if (line[0] == 'b' || line[0] == 'B') && uuStart.MatchString(line) {
 				return BinaryUU
@@ -146,45 +123,53 @@ func classify(a Article, mediaType string, rejectHTML, rejectBinary bool, rawBas
 	return ""
 }
 
-func leadingMediaType(value string) string {
-	t, _, _ := strings.Cut(value, ";")
-	return strings.ToLower(strings.TrimSpace(t))
+// hasYEncBegin reports a =ybegin line anywhere in body. Only blanks may stand
+// before the marker, so a quoted line or a mention in a sentence is text.
+func hasYEncBegin(body string) bool {
+	const marker = "=ybegin"
+	for from := 0; ; {
+		i := strings.Index(body[from:], marker)
+		if i < 0 {
+			return false
+		}
+		start := from + i
+		from = start + len(marker)
+		if from < len(body) && wordByte(body[from]) {
+			continue
+		}
+		for start > 0 && (body[start-1] == ' ' || body[start-1] == '\t') {
+			start--
+		}
+		if start == 0 || body[start-1] == '\n' {
+			return true
+		}
+	}
 }
 
-func classifyMIME(t, mediaType, disposition, encoding, body, tail string, raw io.Reader, rejectHTML, rejectBinary bool, depth int) Code {
-	switch {
-	case rejectHTML && mediaType == "text/html":
-		return HTML
-	case rejectBinary && binaryMedia(mediaType):
-		return BinaryMIME
+func wordByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// leadingMediaType returns the media type without parameters or comments.
+func leadingMediaType(value string) string {
+	value = strings.TrimSpace(value)
+	if end := strings.IndexAny(value, "; \t\r\n("); end >= 0 {
+		value = value[:end]
 	}
-	// An attachment with a binary encoding needs no filename to be a binary.
-	encoding = strings.ToLower(strings.TrimSpace(encoding))
-	if rejectBinary && leadingMediaType(disposition) == "attachment" && (encoding == "base64" || encoding == "binary") &&
-		!strings.HasPrefix(mediaType, "text/") && !strings.HasPrefix(mediaType, "message/") &&
-		!strings.HasPrefix(mediaType, "multipart/") {
-		return BinaryMIME
-	}
-	if disposition != "" && rejectHTML && depth > 0 {
-		_, params, _ := mime.ParseMediaType(disposition)
-		if name := strings.ToLower(params["filename"]); strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm") {
-			return HTMLAttachment
-		}
+	return strings.ToLower(value)
+}
+
+func classifyMIME(t, mediaType, disposition, encoding, body, tail string, rejectHTML, rejectBinary bool, depth int) Code {
+	if c := classifyPart(mediaType, disposition, encoding, body, rejectHTML, rejectBinary, depth > 0); c != "" {
+		return c
 	}
 	if depth == 4 {
 		return ""
 	}
 	if mediaType == "message/rfc822" || mediaType == "message/global" {
-		if raw == nil {
-			raw = strings.NewReader(body)
-		}
-		msg, err := mail.ReadMessage(raw)
-		if err != nil {
-			return ""
-		}
-		t := msg.Header.Get("Content-Type")
-		return classifyMIME(t, leadingMediaType(t), msg.Header.Get("Content-Disposition"), msg.Header.Get("Content-Transfer-Encoding"),
-			"", tail, msg.Body, rejectHTML, rejectBinary, depth+1)
+		h, forwarded := partHeader(body)
+		return classifyMIME(h.contentType, leadingMediaType(h.contentType), h.disposition, h.encoding,
+			forwarded, tail, rejectHTML, rejectBinary, depth+1)
 	}
 	if !strings.HasPrefix(mediaType, "multipart/") {
 		return ""
@@ -193,10 +178,6 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, raw io
 	boundary := params["boundary"]
 	if boundary == "" || len(boundary) > 70 {
 		// Without a trusted boundary, look for part headers in the whole text.
-		if raw != nil {
-			data, _ := io.ReadAll(raw)
-			return scanPartHeaders(string(data), rejectHTML, rejectBinary)
-		}
 		return scanPartHeaders(body+"\n"+tail, rejectHTML, rejectBinary)
 	}
 	protocol := ""
@@ -206,40 +187,154 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, raw io
 			protocol = p
 		}
 	}
-	if raw == nil {
-		raw = strings.NewReader(body)
-	}
 	if tail != "" && protocol != "" && fromMIMEBoundary(body, boundary) == "" {
 		// The second part is special. Only bridge the gap when the opening
 		// window establishes where counting parts began.
 		tail = ""
 	}
-	if suffix := fromMIMEBoundary(tail, boundary); suffix != "" {
-		// Resume only at an actual outer delimiter. A payload line in the
-		// discarded region must never be treated as an attachment header.
-		raw = io.MultiReader(raw, strings.NewReader("\r\n"), strings.NewReader(suffix))
-	}
-	reader := multipart.NewReader(raw, boundary)
-	for n := 1; n <= 64; n++ {
-		part, err := reader.NextRawPart()
-		if err != nil {
-			break
-		}
-		t := part.Header.Get("Content-Type")
-		kind := leadingMediaType(t)
-		if n == 2 && protocol != "" && protocol == kind {
-			continue
-		}
-		code := classifyMIME(t, kind, part.Header.Get("Content-Disposition"), part.Header.Get("Content-Transfer-Encoding"),
-			"", "", part, rejectHTML, rejectBinary, depth+1)
+	n := 0
+	var code Code
+	check := func(part string) bool {
+		n++
+		h, content := partHeader(part)
+		kind := leadingMediaType(h.contentType)
+		signature := n == 2 && protocol != "" && protocol == kind
+		code = classifyMIME(h.contentType, kind, h.disposition, h.encoding, content, "", rejectHTML, rejectBinary && !signature, depth+1)
 		if code == HTML {
-			return HTMLPart
+			code = HTMLPart
 		}
-		if code != "" {
-			return code
+		return code == ""
+	}
+	// Resume in the tail only at an actual outer delimiter. A payload line in
+	// the discarded region must never be treated as an attachment header.
+	if eachPart(body, boundary, check) {
+		eachPart(fromMIMEBoundary(tail, boundary), boundary, check)
+	}
+	return code
+}
+
+// classifyPart judges one part, or the whole article, by its header fields.
+func classifyPart(mediaType, disposition, encoding, body string, rejectHTML, rejectBinary, isPart bool) Code {
+	if rejectHTML && mediaType == "text/html" {
+		return HTML
+	}
+	encoding = leadingMediaType(encoding)
+	if rejectBinary && binaryMedia(mediaType) && !(isPart && armoredPGP(mediaType, encoding, body)) {
+		return BinaryMIME
+	}
+	// An attachment with a binary encoding needs no filename to be a binary.
+	if rejectBinary && leadingMediaType(disposition) == "attachment" && (encoding == "base64" || encoding == "binary") &&
+		!strings.HasPrefix(mediaType, "text/") && !strings.HasPrefix(mediaType, "message/") &&
+		!strings.HasPrefix(mediaType, "multipart/") {
+		return BinaryMIME
+	}
+	if disposition != "" && rejectHTML && isPart {
+		_, params, _ := mime.ParseMediaType(disposition)
+		if name := strings.ToLower(params["filename"]); strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm") {
+			return HTMLAttachment
 		}
 	}
 	return ""
+}
+
+// armoredPGP reports a PGP signature or key part whose content is ASCII armor:
+// text, wherever it stands in the article. A part only labelled so is not.
+func armoredPGP(mediaType, encoding, body string) bool {
+	if mediaType != "application/pgp-signature" && mediaType != "application/pgp-keys" || encoding == "base64" || encoding == "binary" {
+		return false
+	}
+	body = strings.TrimLeft(body, " \t\r\n")
+	return strings.HasPrefix(body, "-----BEGIN PGP SIGNATURE-----") || strings.HasPrefix(body, "-----BEGIN PGP PUBLIC KEY BLOCK-----")
+}
+
+// eachPart calls check for each part of a multipart body until it returns
+// false. It reports whether more parts may follow behind the end of text.
+func eachPart(text, boundary string, check func(part string) bool) bool {
+	delimiter := "--" + boundary
+	start := -1 // Text before the first delimiter is no part.
+	for from := 0; ; {
+		i := strings.Index(text[from:], delimiter)
+		if i < 0 {
+			break
+		}
+		at := from + i
+		from = at + len(delimiter)
+		if at > 0 && text[at-1] != '\n' {
+			continue
+		}
+		line, _, complete := strings.Cut(text[from:], "\n")
+		rest := strings.TrimRight(line, " \t\r")
+		last := rest == "--"
+		if rest != "" && !last {
+			continue
+		}
+		if start >= 0 && !check(text[start:at]) || last {
+			return false
+		}
+		from += len(line)
+		if complete {
+			from++
+		}
+		start = from
+	}
+	return start < 0 || check(text[start:])
+}
+
+type partFields struct {
+	contentType, disposition, encoding string
+}
+
+// partHeader splits a part into the header fields the filter reads and its
+// content. The first of several fields with one name counts. A line that is no
+// field does not end the header, and must not hide the fields after it.
+func partHeader(part string) (fields partFields, content string) {
+	for part != "" {
+		var line string
+		line, part, _ = strings.Cut(part, "\n")
+		if strings.TrimRight(line, " \t\r") == "" {
+			break
+		}
+		name, value, _ := strings.Cut(line, ":")
+		var target *string
+		switch name = strings.TrimRight(name, " \t"); {
+		case strings.EqualFold(name, "Content-Type"):
+			target = &fields.contentType
+		case strings.EqualFold(name, "Content-Disposition"):
+			target = &fields.disposition
+		case strings.EqualFold(name, "Content-Transfer-Encoding"):
+			target = &fields.encoding
+		}
+		if target == nil {
+			continue
+		}
+		value, part = unfold(value, part)
+		if *target == "" {
+			*target = value
+		}
+	}
+	return fields, part
+}
+
+// unfold joins value with the folded lines at the start of rest and returns
+// what follows them.
+func unfold(value, rest string) (string, string) {
+	value = strings.TrimSpace(value)
+	if rest == "" || rest[0] != ' ' && rest[0] != '\t' {
+		return value, rest
+	}
+	var joined strings.Builder
+	joined.WriteString(value)
+	for rest != "" && (rest[0] == ' ' || rest[0] == '\t') {
+		line, next, _ := strings.Cut(rest, "\n")
+		line = strings.TrimSpace(line)
+		if line == "" {
+			break // A line of blanks ends the header.
+		}
+		joined.WriteByte(' ')
+		joined.WriteString(line)
+		rest = next
+	}
+	return strings.TrimSpace(joined.String()), rest
 }
 
 var (
@@ -302,19 +397,26 @@ func binaryMedia(mediaType string) bool {
 	return false
 }
 
-// scanPartHeaders reports a Content-Type line of a binary or HTML media type
-// anywhere in text, a binary first.
+// scanPartHeaders judges every header block with a Content-Type,
+// Content-Disposition or Content-Transfer-Encoding line anywhere in text, a
+// binary first.
 func scanPartHeaders(text string, rejectHTML, rejectBinary bool) Code {
 	var code Code
-	for line := range strings.SplitSeq(text, "\n") {
-		if len(line) < 13 || !strings.EqualFold(line[:13], "content-type:") {
+	for text != "" {
+		line, rest, _ := strings.Cut(text, "\n")
+		if len(line) < 8 || !strings.EqualFold(line[:8], "content-") {
+			text = rest
 			continue
 		}
-		switch media := leadingMediaType(line[13:]); {
-		case rejectBinary && binaryMedia(media):
-			return BinaryMIME
-		case rejectHTML && media == "text/html":
+		var h partFields
+		h, text = partHeader(text)
+		switch c := classifyPart(leadingMediaType(h.contentType), h.disposition, h.encoding, text, rejectHTML, rejectBinary, true); {
+		case c == BinaryMIME:
+			return c
+		case c == HTML:
 			code = HTMLPart
+		case c != "":
+			code = c
 		}
 	}
 	return code

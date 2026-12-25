@@ -198,7 +198,7 @@ func (f *legacyFilter) phnEligible(a Article, followups string, binaryGroup bool
 	return !(f.policy.SkipModeratedPHN && a.AllModerated) &&
 		!(f.policy.SkipBinaryPHN && binaryGroup && a.lineCount() > 100) &&
 		!allGroups(a.Newsgroups, nil, f.reports) && !allGroups(a.Newsgroups, nil, f.test) &&
-		!(allGroups(a.Newsgroups, nil, f.phnExclude) && allGroups(followups, nil, f.phnExclude)) &&
+		!(allGroups(a.Newsgroups, nil, f.phnExclude) && (followups == "" || allGroups(followups, nil, f.phnExclude))) &&
 		matchedGroups(a.Newsgroups, f.flood) == 0 && matchedGroups(followups, f.flood) == 0
 }
 
