@@ -60,6 +60,14 @@ func TestCleanfeed20261218Behaviour(t *testing.T) {
 		{"binary behind a malformed part", mixed("no header line\n\ntext", "Content-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
 		{"folded part fields", mixed("Content-Disposition:\n attachment;\n\tfilename=a.bin\nContent-Transfer-Encoding:\n base64\n\nYWJjZA=="), BinaryMIME},
 		{"binary behind 70 text parts", mixed(strings.Repeat("Content-Type: text/plain\n\ntext\n--part\n", 70) + "Content-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
+		{"line of blanks in a part header", mixed("MIME-Version: 1.0\n \nContent-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
+		{"line of blanks before a part header", mixed(" \nContent-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
+		{"line of blanks in a folded field", mixed("Content-Type:\n\t\r\n text/html\n\n<p>"), HTMLPart},
+		{"line of blanks in a forwarded header", mixed("Content-Type: message/rfc822\n\nSubject: x\n\t\nContent-Type: application/zip\n\nUEsDBA=="), BinaryMIME},
+		{"decoy field before an untrusted delimiter", Article{ContentType: "multipart/mixed; boundary*=''part",
+			Body: "Content-Type: text/plain\n--part\nContent-Type: application/zip\n\nUEsDBA==\n--part--\n"}, BinaryMIME},
+		{"decoy field at the end of a part", Article{ContentType: "multipart/mixed; boundary*=''part",
+			Body: "--part\n\ntext\nContent-Type: text/plain;\n--part\nContent-Type: text/html\n\n<p>\n--part--\n"}, HTMLPart},
 		{"media type with comment", mixed("Content-Type: image/jpeg (mine)\n\ndata"), BinaryMIME},
 		{"top-level media type with comment", Article{ContentType: "image/jpeg (mine)", Body: "data"}, BinaryMIME},
 		{"boundary with a leading blank", Article{ContentType: `multipart/mixed; boundary=" part"`,
@@ -90,14 +98,14 @@ func TestCleanfeed20261218Behaviour(t *testing.T) {
 
 func TestEmptyAlternativesMatchNothing(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.BadSubject = []string{"first offer|", "|second offer", "|", "", `cost 5\|`}
+	cfg.BadSubject = []string{"first offer|", "|second offer", "|", "", `cost 5\|`, "third||offer", `a\||||b\\||c5`}
 	f, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for subject, want := range map[string]Code{
 		"an ordinary subject": "", "": "", "First Offer": BadSubject, "second offer": BadSubject,
-		"cost 5": "", "cost 5|": BadSubject,
+		"cost 5": "", "cost 5|": BadSubject, "the third": BadSubject, "a": "", "a|": BadSubject, `b\`: BadSubject,
 	} {
 		if got := f.Check(Article{Subject: subject}); got.Reject != want {
 			t.Errorf("subject %q got %+v, want %q", subject, got, want)

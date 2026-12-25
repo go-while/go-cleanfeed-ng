@@ -233,18 +233,26 @@ func compileRules(name string, patterns []string) (*regexp.Regexp, error) {
 	return r, nil
 }
 
-// trimEmptyAlternatives drops unescaped "|" at either end of a list rule. The
-// empty alternative they leave would match every article.
+// trimEmptyAlternatives drops each unescaped "|" of a list rule that has nothing
+// before it or after it, or follows another one. The empty alternative it leaves
+// would match every article.
 func trimEmptyAlternatives(pattern string) string {
-	pattern = strings.TrimLeft(pattern, "|")
-	for strings.HasSuffix(pattern, "|") {
-		head := pattern[:len(pattern)-1]
-		if (len(head)-len(strings.TrimRight(head, `\`)))%2 != 0 {
-			break
+	var kept strings.Builder
+	escaped, bar := false, false
+	for i := range len(pattern) {
+		c := pattern[i]
+		if c == '|' && !escaped {
+			bar = kept.Len() != 0
+			continue
 		}
-		pattern = head
+		if bar {
+			kept.WriteByte('|')
+			bar = false
+		}
+		kept.WriteByte(c)
+		escaped = c == '\\' && !escaped
 	}
-	return pattern
+	return kept.String()
 }
 
 func match(re *regexp.Regexp, s string) bool {

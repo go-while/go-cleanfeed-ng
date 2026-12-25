@@ -35,7 +35,7 @@ The go-pugleaf Cleanfeed tab edits these lists. Before the first save, the edito
 | `binary_groups` | Adds group patterns where binaries are allowed. |
 | `trusted_paths`, `trusted_hosts`, `trusted_from`, `trusted_message_ids` | Go callers can set `TrustedBypassContent` so a match skips From, Subject, body, and URL deny lists. The option is off by default. |
 
-Host and Path deny lists use case-insensitive literal values separated by whitespace. They accept inline `#` comments. Regex lists use one case-insensitive Go regular expression per line. Spaces and `#` within a pattern are preserved. A regex line starting with `#` is a comment. An empty alternative at either end of a line (`offer|`) is dropped, since it would match every article. Invalid or unsupported expressions are reported with the filename and line number.
+Host and Path deny lists use case-insensitive literal values separated by whitespace. They accept inline `#` comments. Regex lists use one case-insensitive Go regular expression per line. Spaces and `#` within a pattern are preserved. A regex line starting with `#` is a comment. An empty alternative (`offer|`, `cheap||pills`) is dropped, since it would match every article. Invalid or unsupported expressions are reported with the filename and line number.
 
 A `bad_subject` file containing the following line refuses subjects such as `Exclusive campaign #2026`, ignoring case.
 

@@ -167,7 +167,7 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, reject
 		return ""
 	}
 	if mediaType == "message/rfc822" || mediaType == "message/global" {
-		h, forwarded := partHeader(body)
+		h, forwarded := partHeader(body, false)
 		return classifyMIME(h.contentType, leadingMediaType(h.contentType), h.disposition, h.encoding,
 			forwarded, tail, rejectHTML, rejectBinary, depth+1)
 	}
@@ -196,7 +196,7 @@ func classifyMIME(t, mediaType, disposition, encoding, body, tail string, reject
 	var code Code
 	check := func(part string) bool {
 		n++
-		h, content := partHeader(part)
+		h, content := partHeader(part, false)
 		kind := leadingMediaType(h.contentType)
 		signature := n == 2 && protocol != "" && protocol == kind
 		code = classifyMIME(h.contentType, kind, h.disposition, h.encoding, content, "", rejectHTML, rejectBinary && !signature, depth+1)
@@ -285,13 +285,17 @@ type partFields struct {
 }
 
 // partHeader splits a part into the header fields the filter reads and its
-// content. The first of several fields with one name counts. A line that is no
-// field does not end the header, and must not hide the fields after it.
-func partHeader(part string) (fields partFields, content string) {
+// content. The first of several fields with one name counts. Only an empty line
+// ends the header: a line of blanks, or one that is no field, must not hide the
+// fields after it. With atDelimiter a line starting with "--" ends it too.
+func partHeader(part string, atDelimiter bool) (fields partFields, content string) {
 	for part != "" {
+		if atDelimiter && strings.HasPrefix(part, "--") {
+			break
+		}
 		var line string
 		line, part, _ = strings.Cut(part, "\n")
-		if strings.TrimRight(line, " \t\r") == "" {
+		if line == "" || line == "\r" {
 			break
 		}
 		name, value, _ := strings.Cut(line, ":")
@@ -326,12 +330,8 @@ func unfold(value, rest string) (string, string) {
 	joined.WriteString(value)
 	for rest != "" && (rest[0] == ' ' || rest[0] == '\t') {
 		line, next, _ := strings.Cut(rest, "\n")
-		line = strings.TrimSpace(line)
-		if line == "" {
-			break // A line of blanks ends the header.
-		}
 		joined.WriteByte(' ')
-		joined.WriteString(line)
+		joined.WriteString(strings.TrimSpace(line))
 		rest = next
 	}
 	return strings.TrimSpace(joined.String()), rest
@@ -399,7 +399,7 @@ func binaryMedia(mediaType string) bool {
 
 // scanPartHeaders judges every header block with a Content-Type,
 // Content-Disposition or Content-Transfer-Encoding line anywhere in text, a
-// binary first.
+// binary first. Any line starting with "--" may be the unknown delimiter.
 func scanPartHeaders(text string, rejectHTML, rejectBinary bool) Code {
 	var code Code
 	for text != "" {
@@ -409,7 +409,7 @@ func scanPartHeaders(text string, rejectHTML, rejectBinary bool) Code {
 			continue
 		}
 		var h partFields
-		h, text = partHeader(text)
+		h, text = partHeader(text, true)
 		switch c := classifyPart(leadingMediaType(h.contentType), h.disposition, h.encoding, text, rejectHTML, rejectBinary, true); {
 		case c == BinaryMIME:
 			return c
