@@ -31,7 +31,7 @@ The go-pugleaf Cleanfeed tab edits these lists. Before the first save, the edito
 | `bad_hosts`, `bad_hosts_central` | Refuses a literal posting host or inferred injector. |
 | `bad_from`, `bad_subject` | Refuses a matching From or Subject header. With site policy configured, the `bad_from` list also checks Reply-To and Sender. |
 | `bad_body` | Refuses a match in the first 64 KiB of the body. For top-level Base64 text, the filter checks a bounded decoded prefix. |
-| `bad_url`, `bad_url_central` | Refuses a matching URL found in the same body prefix. The filter recognizes `http://`, `https://`, `ftp://`, and `www.`. |
+| `bad_url`, `bad_url_central` | Refuses a matching URL found in the same body prefix. The Perl filter only adds points for a match, and only when its scoring filter is on: leave the lists empty when you move the settings of a site that has it off. The filter recognizes `http://`, `https://`, `ftp://`, and `www.`. |
 | `binary_groups` | Adds group patterns where binaries are allowed. |
 | `trusted_paths`, `trusted_hosts`, `trusted_from`, `trusted_message_ids` | Go callers can set `TrustedBypassContent` so a match skips From, Subject, body, and URL deny lists. The option is off by default. |
 
@@ -94,3 +94,7 @@ func main() {
 	fmt.Println(decision.Reject) // CF-BAD-SUBJECT
 }
 ```
+
+## License
+
+The Artistic License, like Cleanfeed itself; see `LICENSE`, and `NOTICE` for the authors of Cleanfeed.

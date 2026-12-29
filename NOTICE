@@ -1,0 +1,17 @@
+go-cleanfeed-ng
+Copyright 2026 go-while
+
+This package is a port to Go of rules of the Usenet filter Cleanfeed and of its
+maintained continuation cleanfeed-ng (https://github.com/infybofh/cleanfeed-ng):
+
+    Copyright 1999 Jeremy Nixon <jeremy@exit109.com>
+    Copyright 2001 Marco d'Itri <md@linux.it>
+    Modified by Steve Crook <steve@mixmin.net>
+    and the contributors to cleanfeed-ng
+
+It is not the Standard Version of Cleanfeed and does not replace it. README.md says
+what it does differently and what it cannot do.
+
+Like Cleanfeed, it is distributed under the terms of the Artistic License; see the
+file LICENSE. Versions before 29 December 2026 were distributed under the GNU
+General Public License, version 2.
