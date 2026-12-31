@@ -90,6 +90,7 @@ type Config struct {
 	ExcludeGroupPrefixes                          []string
 	BinaryGroupPrefixes                           []string
 	BinaryGroupPatterns                           []string
+	TextGroupPatterns                             []string // No binaries, whatever the two above say.
 	HTMLGroupPrefixes, MultipartHTMLGroupPrefixes []string
 
 	BadPaths, BadHosts                                      []string
@@ -112,7 +113,8 @@ func DefaultConfig() Config {
 			"alt.binaries.", "comp.binaries.", "de.alt.dateien", "fur.artwork",
 			"fido.", "unidata.", "sfnet.tiedostot", "lucky.freebsd", "alt.security.keydist",
 		},
-		BinaryGroupPatterns:        []string{`^(?:alt\.anonymous\.messages|rec\.games\.bolo|comp\.security\.pgp\.test)$`},
+		BinaryGroupPatterns:        []string{`^bin[a.]|\.bin(?:[aei.]|$)`, `^(?:alt\.anonymous\.messages|rec\.games\.bolo|comp\.security\.pgp\.test)$`},
+		TextGroupPatterns:          []string{`\.d$|^alt\.chello`},
 		HTMLGroupPrefixes:          []string{"relcom.", "microsoft."},
 		MultipartHTMLGroupPrefixes: []string{"pgsql.", "relcom.", "gmane."},
 		RepeatEntries:              8192,
@@ -124,7 +126,7 @@ func DefaultConfig() Config {
 type Filter struct {
 	legacy                                           *legacyFilter
 	limits                                           Thresholds
-	binaryGroups                                     *regexp.Regexp
+	binaryGroups, textGroups                         *regexp.Regexp
 	cfg                                              Config
 	badPaths, badHosts                               map[string]struct{}
 	from, agent, subject, body, url                  *regexp.Regexp
@@ -169,6 +171,7 @@ func New(cfg Config) (*Filter, error) {
 		dst      **regexp.Regexp
 	}{
 		{"binary_groups", cfg.BinaryGroupPatterns, &f.binaryGroups},
+		{"TextGroupPatterns", cfg.TextGroupPatterns, &f.textGroups},
 		{"bad_from", cfg.BadFrom, &f.from},
 		{"bad_agents", cfg.BadAgents, &f.agent},
 		{"bad_subject", cfg.BadSubject, &f.subject},
@@ -187,7 +190,7 @@ func New(cfg Config) (*Filter, error) {
 	}
 	// Retain only policy values used after compilation.
 	f.cfg.BadPaths, f.cfg.BadHosts = nil, nil
-	f.cfg.BinaryGroupPatterns = nil
+	f.cfg.BinaryGroupPatterns, f.cfg.TextGroupPatterns = nil, nil
 	f.cfg.BadFrom, f.cfg.BadAgents, f.cfg.BadSubject, f.cfg.BadBody, f.cfg.BadURL = nil, nil, nil, nil, nil
 	f.cfg.TrustedPath, f.cfg.TrustedHost, f.cfg.TrustedFrom, f.cfg.TrustedMessageID = nil, nil, nil, nil
 	if cfg.RepeatEntries > 0 && (limits.RepeatBody > 0 || limits.RepeatPoster > 0) {
@@ -332,7 +335,8 @@ func (f *Filter) Check(a Article) Decision {
 			return result
 		}
 	}
-	binaryGroup := (cfg.RejectBinary || f.legacy != nil && f.legacy.policy.SkipBinaryPHN) && allGroups(a.Newsgroups, cfg.BinaryGroupPrefixes, f.binaryGroups)
+	binaryGroup := (cfg.RejectBinary || f.legacy != nil && f.legacy.policy.SkipBinaryPHN) && allGroups(a.Newsgroups, cfg.BinaryGroupPrefixes, f.binaryGroups) &&
+		matchedGroups(a.Newsgroups, f.textGroups) == 0
 	result.Reject = f.mediaDecision(a, binaryGroup)
 	if result.Reject != "" {
 		return result
