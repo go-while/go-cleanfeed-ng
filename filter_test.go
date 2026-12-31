@@ -51,7 +51,7 @@ func TestTextPolicy(t *testing.T) {
 		{"example legacy binary group", Article{Newsgroups: "comp.binaries.example", ContentType: "application/octet-stream"}, Decision{}},
 		{"plain forward", Article{ContentType: "message/rfc822", TransferEncoding: "7bit", Disposition: `inline; filename="forwarded.eml"`}, Decision{}},
 		{"HTML allowed group", Article{Newsgroups: "microsoft.public.example", ContentType: "text/html"}, Decision{}},
-		{"normal uuencode", Article{Body: "begin 644 a.txt\nthis is a uuencoded header\nend"}, Decision{Reject: BinaryUU}},
+		{"normal uuencode", Article{Body: "begin 644 a.txt\n#86)C\nend"}, Decision{Reject: BinaryUU}},
 		{"binary group", Article{Newsgroups: "alt.binaries.example", ContentType: "application/octet-stream"}, Decision{}},
 	}
 	for _, tc := range cases {

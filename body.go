@@ -13,7 +13,7 @@ const (
 	binaryTail = 16 * 1024
 )
 
-var uuStart = regexp.MustCompile(`(?i)^begin[ \t]+[0-7]{3,4}[ \t]+\S`)
+var uuStart = regexp.MustCompile(`^begin[ \t]+[0-7]{3,4}[ \t]+\S`)
 
 var urlPattern = regexp.MustCompile(`(?i)\b(?:https?://|ftp://|www\.)[^\s<>"']+`)
 
@@ -94,14 +94,16 @@ func classify(a Article, mediaType string, rejectHTML, rejectBinary bool, rawBas
 	var uu, b64 int
 	for _, window := range [2]string{head, tail} {
 		uu = 0 // A truncated gap cannot join two runs of uuencoded lines.
+		begun := false
 		for line := range strings.SplitSeq(window, "\n") {
+			if begun && uuData(line) {
+				return BinaryUU
+			}
 			line = strings.Trim(line, " \t\r")
+			begun = len(line) != 0 && line[0] == 'b' && uuStart.MatchString(line)
 			if len(line) == 0 {
 				uu = 0
 				continue
-			}
-			if (line[0] == 'b' || line[0] == 'B') && uuStart.MatchString(line) {
-				return BinaryUU
 			}
 			uuline := strings.TrimLeft(line, "|> \t")
 			if len(uuline) >= 61 && len(uuline) <= 62 && uuline[0] == 'M' && uuLine(uuline[1:]) {
@@ -466,6 +468,38 @@ func fromMIMEBoundary(tail, boundary string) string {
 		tail = rest
 	}
 	return ""
+}
+
+// uuData reports whether line can follow a uuencode header: a count of 1 to 63
+// bytes, then exactly the characters that encode them, perhaps a checksum, and
+// blanks; or a full line of xxencode. A sentence such as "begin 2026 with a form"
+// has none behind it.
+func uuData(line string) bool {
+	line = strings.TrimLeft(line, " \t")
+	if line == "" || line[0] <= ' ' || line[0] >= '`' && line[0] != 'h' {
+		return false
+	}
+	need := 61
+	if line[0] != 'h' {
+		need = 1 + (int(line[0]-' ')+2)/3*4
+	}
+	if len(line) < need {
+		return false
+	}
+	data, rest := line[1:need], strings.TrimRight(line[need:], " \t\r")
+	if line[0] == 'h' {
+		return rest == "" && xxLine(data)
+	}
+	return len(rest) <= 1 && uuLine(data) && uuLine(rest)
+}
+
+func xxLine(line string) bool {
+	for i := range len(line) {
+		if c := line[i]; c != '+' && c != '-' && (c == '_' || !wordByte(c)) {
+			return false
+		}
+	}
+	return true
 }
 
 func uuLine(line string) bool {
