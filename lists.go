@@ -25,6 +25,7 @@ func ruleLists(cfg *Config) []ruleList {
 		{"bad_hosts", &cfg.BadHosts, false},
 		{"bad_hosts_central", &cfg.BadHosts, false},
 		{"bad_from", &cfg.BadFrom, true},
+		{"bad_agents", &cfg.BadAgents, true},
 		{"bad_subject", &cfg.BadSubject, true},
 		{"bad_body", &cfg.BadBody, true},
 		{"bad_url", &cfg.BadURL, true},

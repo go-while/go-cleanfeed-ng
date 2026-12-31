@@ -30,10 +30,11 @@ The go-pugleaf Cleanfeed tab edits these lists. Before the first save, the edito
 | `bad_paths` | Refuses a literal Path hop. |
 | `bad_hosts`, `bad_hosts_central` | Refuses a literal posting host or inferred injector. |
 | `bad_from`, `bad_subject` | Refuses a matching From or Subject header. With site policy configured, the `bad_from` list also checks Reply-To and Sender. |
+| `bad_agents` | Refuses a posting program by its name and version, as the caller gives them in `Article.UserAgent` (from `User-Agent`, `X-Newsreader` and the like, one per line). Each line is matched on its own. There are no built-in entries; an article that names no program passes. The Perl filter has no such list. |
 | `bad_body` | Refuses a match in the first 64 KiB of the body. For top-level Base64 text, the filter checks a bounded decoded prefix. |
 | `bad_url`, `bad_url_central` | Refuses a matching URL found in the same body prefix. The Perl filter only adds points for a match, and only when its scoring filter is on: leave the lists empty when you move the settings of a site that has it off. The filter recognizes `http://`, `https://`, `ftp://`, and `www.`. |
 | `binary_groups` | Adds group patterns where binaries are allowed. |
-| `trusted_paths`, `trusted_hosts`, `trusted_from`, `trusted_message_ids` | Go callers can set `TrustedBypassContent` so a match skips From, Subject, body, and URL deny lists. The option is off by default. |
+| `trusted_paths`, `trusted_hosts`, `trusted_from`, `trusted_message_ids` | Go callers can set `TrustedBypassContent` so a match skips From, program, Subject, body, and URL deny lists. The option is off by default. |
 
 Host and Path deny lists use case-insensitive literal values separated by whitespace. They accept inline `#` comments. Regex lists use one case-insensitive Go regular expression per line. Spaces and `#` within a pattern are preserved. A regex line starting with `#` is a comment. An empty alternative (`offer|`, `cheap||pills`) is dropped, since it would match every article. Invalid or unsupported expressions are reported with the filename and line number.
 

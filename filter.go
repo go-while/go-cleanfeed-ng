@@ -17,6 +17,7 @@ const (
 	BadSender      Code = "CF-BAD-SENDER"
 	BadReplyTo     Code = "CF-BAD-REPLY-TO"
 	BadSubject     Code = "CF-BAD-SUBJECT"
+	BadAgent       Code = "CF-BAD-AGENT"
 	BadBody        Code = "CF-BAD-BODY"
 	BadURL         Code = "CF-BAD-URL"
 	Crosspost      Code = "CF-CROSSPOST"
@@ -47,13 +48,15 @@ type Decision struct {
 // A non-empty Control marks a control message: like Cleanfeed, Check then
 // applies only the host and Path deny lists and the Path audit. Set it only
 // for articles the caller handles as control messages.
+// UserAgent holds the values of the fields that name the posting program, such as
+// User-Agent and X-Newsreader, one per line.
 type Article struct {
 	MessageID, From, Subject, Path, Newsgroups, FollowupTo string
 	Control                                                string
 	ContentType, TransferEncoding, Disposition             string
 	InjectionInfo, PostingHost, References                 string
 	Body                                                   string
-	Sender, ReplyTo, XTrace                                string
+	Sender, ReplyTo, XTrace, UserAgent                     string
 	Lines                                                  int
 	AllModerated                                           bool
 }
@@ -90,7 +93,7 @@ type Config struct {
 	HTMLGroupPrefixes, MultipartHTMLGroupPrefixes []string
 
 	BadPaths, BadHosts                                      []string
-	BadFrom, BadSubject, BadBody, BadURL                    []string
+	BadFrom, BadAgents, BadSubject, BadBody, BadURL         []string
 	TrustedPath, TrustedHost, TrustedFrom, TrustedMessageID []string
 	TrustedBypassContent                                    bool
 
@@ -124,7 +127,7 @@ type Filter struct {
 	binaryGroups                                     *regexp.Regexp
 	cfg                                              Config
 	badPaths, badHosts                               map[string]struct{}
-	from, subject, body, url                         *regexp.Regexp
+	from, agent, subject, body, url                  *regexp.Regexp
 	trustedPath, trustedHost, trustedFrom, trustedID *regexp.Regexp
 	repeats                                          *repeatState
 }
@@ -167,6 +170,7 @@ func New(cfg Config) (*Filter, error) {
 	}{
 		{"binary_groups", cfg.BinaryGroupPatterns, &f.binaryGroups},
 		{"bad_from", cfg.BadFrom, &f.from},
+		{"bad_agents", cfg.BadAgents, &f.agent},
 		{"bad_subject", cfg.BadSubject, &f.subject},
 		{"bad_body", cfg.BadBody, &f.body},
 		{"bad_url", cfg.BadURL, &f.url},
@@ -184,7 +188,7 @@ func New(cfg Config) (*Filter, error) {
 	// Retain only policy values used after compilation.
 	f.cfg.BadPaths, f.cfg.BadHosts = nil, nil
 	f.cfg.BinaryGroupPatterns = nil
-	f.cfg.BadFrom, f.cfg.BadSubject, f.cfg.BadBody, f.cfg.BadURL = nil, nil, nil, nil
+	f.cfg.BadFrom, f.cfg.BadAgents, f.cfg.BadSubject, f.cfg.BadBody, f.cfg.BadURL = nil, nil, nil, nil, nil
 	f.cfg.TrustedPath, f.cfg.TrustedHost, f.cfg.TrustedFrom, f.cfg.TrustedMessageID = nil, nil, nil, nil
 	if cfg.RepeatEntries > 0 && (limits.RepeatBody > 0 || limits.RepeatPoster > 0) {
 		f.repeats = newRepeatState(cfg.RepeatEntries, limits)
@@ -257,6 +261,19 @@ func trimEmptyAlternatives(pattern string) string {
 
 func match(re *regexp.Regexp, s string) bool {
 	return re != nil && re.MatchString(s)
+}
+
+// matchLine reports whether re matches a line of s that is not blank.
+func matchLine(re *regexp.Regexp, s string) bool {
+	if re == nil {
+		return false
+	}
+	for line := range strings.SplitSeq(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" && re.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Filter) Check(a Article) Decision {
@@ -397,6 +414,8 @@ func (f *Filter) matchContent(a Article, host string) Code {
 		return BadSender
 	case match(f.from, a.From):
 		return BadFrom
+	case matchLine(f.agent, a.UserAgent):
+		return BadAgent
 	case match(f.subject, a.Subject):
 		return BadSubject
 	case f.body == nil && f.url == nil:
