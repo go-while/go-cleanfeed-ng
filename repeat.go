@@ -194,9 +194,8 @@ func (r *recent) add(key uint64, now int64, ceiling uint16, interval int64) uint
 
 func postingIdentity(a Article) (injector, host, account string) {
 	host = strings.TrimSpace(a.PostingHost)
-	injector, params := injectionInfo(a.InjectionInfo)
-	account = params["posting-account"]
-	if v := params["posting-host"]; v != "" {
+	injector, v, account := legacyInjectionInfo(a.InjectionInfo)
+	if v != "" {
 		host = v
 	}
 	if injector == "" && a.Path != "" {
