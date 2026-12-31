@@ -113,6 +113,7 @@ func parseList(name, content string, regex bool) ([]string, error) {
 	if len(content) > ListMaxBytes {
 		return nil, fmt.Errorf("%s: list exceeds %d bytes", name, ListMaxBytes)
 	}
+	content = strings.TrimPrefix(content, "\ufeff") // Some editors write a byte order mark.
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	var lines []string
 	for n := 1; scanner.Scan(); n++ {
